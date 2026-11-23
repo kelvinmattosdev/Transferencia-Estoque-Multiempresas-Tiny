@@ -116,7 +116,7 @@ export async function getProdTiny(
       if (status === 401 || status === 403) {
         console.warn(`[API] Token inválido/expirado (Erro ${status}). Tentando revalidar...`);
         console.log("Tentando buscar outro token...");
-        await revalidarToken(empresaTiny.tokenQuery);
+        await revalidarToken(empresaTiny.empresa);
         continue;
       }
 
@@ -162,7 +162,7 @@ export async function getProdTiny(
 }
 
 /**
- * @description Movimenta estoque (POST /estoque/{idProd}) com fallback 401/403 e 429.
+ * @description Movimenta estoque (POST /estoque/{idProd}) com uma releitura de token após 401 e espera limitada após 429.
  */
 export async function editEstoqueProdTiny(
   fromEmpresa: string,
@@ -187,14 +187,16 @@ export async function editEstoqueProdTiny(
   const temposDeEspera = [10, 20, 40, 60, 120]; // segundos
   const maxTentativas = temposDeEspera.length;
 
-  for (let tentativa = 0; tentativa < maxTentativas; tentativa++) {
+  const url = `${_url}/estoque/${idProd}`;
+  let tokenRevalidado = false;
+
+  for (let tentativa = 0; ; tentativa++) {
     // declara fora do try para reaproveitar no catch (como no seu JS)
     let data: Record<string, unknown> | undefined;
 
     try {
       const auth = `Bearer ${empresaTiny.accessToken}`;
       const config = { headers: { Authorization: auth } };
-      const _urlMontada = `${_url}/estoque/${idProd}`;
 
       // Captura DATA (tempo)
       const now = DateTime.now().setZone("America/Sao_Paulo");
@@ -216,7 +218,7 @@ export async function editEstoqueProdTiny(
 
       // Observador opcional, sem acesso a cabeçalhos ou token: permite que o
       // chamador registre o corpo exatamente antes do envio.
-      requestObserver?.({ tipo: "requisicao", tentativa: tentativa + 1, url: _urlMontada, body: data });
+      requestObserver?.({ tipo: "requisicao", tentativa: tentativa + 1, url, body: data });
 
       if (tentativa > 2) {
         console.log(
@@ -224,7 +226,7 @@ export async function editEstoqueProdTiny(
         );
       }
 
-      const response = await axios.post(_urlMontada, data, config);
+      const response = await axios.post(url, data, config);
 
       requestObserver?.({
         tipo: "resposta", tentativa: tentativa + 1, status: response.status,
@@ -248,38 +250,27 @@ export async function editEstoqueProdTiny(
         sucesso: false, responseData: e.response.data,
       });
 
-      if (status === 401 || status === 403) {
-        console.warn(`[API] Token inválido/expirado (Erro ${status}). Tentando revalidar...`);
-        console.log("Tentando buscar outro token...");
-
-        await revalidarToken(empresaTiny.tokenQuery);
-
-        console.log("Erro recebido:", (e as any)?.message);
+      const podeTentarNovamente = tentativa < maxTentativas - 1;
+      if (status === 401 && !tokenRevalidado && podeTentarNovamente) {
+        console.warn(`[API] HTTP 401 ao editar estoque para ${fromEmpresa}. Relendo o token uma vez.`);
+        tokenRevalidado = true;
+        await revalidarToken(empresaTiny.empresa);
         continue;
       }
 
-      if (status === 429) {
-        const tempoEsperaSegundos = temposDeEspera[tentativa];
-        console.warn(`[Erro ${status}] Too Many Requests. A API está sobrecarregada.`);
-
-        if (tentativa < maxTentativas - 1) {
-          console.log(`Aguardando ${tempoEsperaSegundos} segundos antes de tentar novamente...`);
-          await sleep(tempoEsperaSegundos * 1000);
-        } else {
-          console.error(
-            `❌ FALHA: A API continuou retornando 'Too Many Requests' após ${maxTentativas} tentativas.`
-          );
-          await sendMessageMain(
-            `❌ FALHA: A API continuou retornando 'Too Many Requests' após ${maxTentativas} tentativas.`
-          );
-          throw new Error(`API sobrecarregada. Falha após ${maxTentativas} tentativas.`);
-        }
+      if (status === 429 && podeTentarNovamente) {
+        const segundos = temposDeEspera[tentativa];
+        console.warn(`[API] HTTP 429 ao editar estoque para ${fromEmpresa}. Aguardando ${segundos} segundos.`);
+        await sleep(segundos * 1000);
         continue;
       }
 
-      throw new TinyApiError(`❌ Erro de API não tratável ao editar estoque (empresa ${fromEmpresa}).`, {
-        status: status ?? "SEM_STATUS",
-        url: `${_url}/estoque/${idProd}`,
+      const mensagem = status === 403
+        ? `Tiny recusou a movimentação de estoque para ${fromEmpresa} (HTTP 403). Confira a permissão de escrita em Estoque no aplicativo da empresa.`
+        : `Tiny recusou a movimentação de estoque para ${fromEmpresa} (HTTP ${status}).`;
+      throw new TinyApiError(mensagem, {
+        status,
+        url,
         method: "POST",
         requestData: data,
         responseData: e?.response?.data,
@@ -288,8 +279,6 @@ export async function editEstoqueProdTiny(
     }
   }
 
-  // (inacessível na prática)
-  return {};
 }
 
 type EstoqueDeposito = {
@@ -356,7 +345,7 @@ export async function getEstoqueProdTiny(empresa: string): Promise<EstoqueProdRe
         console.warn(`[API] Token inválido/expirado (Erro ${status}). Tentando revalidar...`);
         console.log("Tentando buscar outro token...");
 
-        await revalidarToken(empresaTiny.tokenQuery);
+        await revalidarToken(empresaTiny.empresa);
         continue;
       }
 

@@ -1,3 +1,4 @@
+import { filtrarSkusIgnorados, localizarSkusDuplicados } from "./services/duplicateSku.service.js";
 // ### ./src/main.ts ###
 
 // Importa as variáveis do .env
@@ -26,9 +27,6 @@ import {
 
 // ## session.service.js ##
 import { getAccessToken } from "./services/session.service.js";
-
-// ## database.service.ts ##
-import { conectarAoBanco } from "./services/database.service.js";
 
 // ## transferenciasDb.service.ts ##
 import { registrarTransferenciaParNoDb } from "./services/transferenciasDb.service.js";
@@ -66,7 +64,7 @@ type Empresa = {
 
     userTiny: string;
     passTiny: string;
-    tokenSource?: "db" | "env";
+    tokenSource?: "db" | "env" | "api";
     idDeposito: string | number;
 
     transfPositivo: boolean;
@@ -76,11 +74,6 @@ type Empresa = {
 type PlanilhaRow = {
     codigo_sku?: string | number | null;
     estoque_atual: number;
-};
-
-type SkuDuplicadoPlanilha = {
-    sku: string;
-    linhas: PlanilhaRow[];
 };
 
 type TinyProduto = {
@@ -134,89 +127,29 @@ async function resolveCompanyIdForHistory(empresaCodigo: string): Promise<number
     return historyDbConfig.resolveCompanyId(String(empresaCodigo).toUpperCase());
 }
 
-function localizarSkusDuplicados(linhas: PlanilhaRow[]): SkuDuplicadoPlanilha[] {
-    const porSku = new Map<string, PlanilhaRow[]>();
-
-    for (const linha of linhas) {
-        if (linha.codigo_sku === undefined || linha.codigo_sku === null) continue;
-
-        const sku = String(linha.codigo_sku).trim();
-        if (!sku) continue;
-
-        const ocorrencias = porSku.get(sku) ?? [];
-        ocorrencias.push(linha);
-        porSku.set(sku, ocorrencias);
-    }
-
-    return [...porSku.entries()]
-        .filter(([, linhasDoSku]) => linhasDoSku.length > 1)
-        .map(([sku, linhasDoSku]) => ({ sku, linhas: linhasDoSku }));
-}
-
-/**
- * Barreira de segurança: uma planilha com o mesmo SKU em mais de uma linha
- * não é confiável para movimentação. Registramos todos os casos e bloqueamos
- * o job antes do primeiro POST de estoque.
- */
-async function bloquearTransferenciasPorSkusDuplicados(
-    planilhasPorEmpresa: Map<Empresa, PlanilhaRow[]>
-): Promise<void> {
-    let encontrouDuplicidade = false;
+function registrarSkusDuplicados(planilhasPorEmpresa: Map<Empresa, PlanilhaRow[]>): Set<string> {
+    const ignorados = new Set<string>();
 
     for (const [empresa, linhas] of planilhasPorEmpresa) {
-        const duplicados = localizarSkusDuplicados(linhas);
-
-        for (const duplicado of duplicados) {
-            encontrouDuplicidade = true;
-
-            let produtoTiny: TinyProduto | null = null;
-            try {
-                const resposta = (await getProdTiny(
-                    "codigo",
-                    duplicado.sku,
-                    empresa.empresa
-                )) as TinyGetProdResponse;
-                produtoTiny = resposta?.itens?.[0] ?? null;
-            } catch (err: unknown) {
-                const message = err instanceof Error ? err.message : String(err);
-                console.error(
-                    `[AVISO] Não foi possível complementar o SKU duplicado ${duplicado.sku} com dados da Tiny: ${message}`
-                );
-            }
-
-            const quantidades = duplicado.linhas.map((linha) => linha.estoque_atual);
-            const detalhes = {
-                sku: duplicado.sku,
-                empresa: empresa.empresa,
-                nome_empresa: empresa.nomeEmpresa,
-                produto_nome: produtoTiny?.descricao ?? "não localizado",
-                produto_id_tiny: produtoTiny?.id ?? "não localizado",
-                ocorrencias: duplicado.linhas.length,
-                quantidades_estoque: quantidades,
-                soma_quantidades: quantidades.reduce((total, quantidade) => total + Number(quantidade), 0),
-            };
-
-            console.error("❌ SKU DUPLICADO DETECTADO NA PLANILHA — NENHUMA TRANSFERÊNCIA SERÁ EXECUTADA PARA ESTE JOB.");
-            console.table([detalhes]);
-
+        for (const { sku, linhas: ocorrencias } of localizarSkusDuplicados(linhas)) {
+            ignorados.add(sku);
+            const quantidades = ocorrencias.map((linha) => linha.estoque_atual);
             registrarProblemaHomologacao({
                 tipo: "sku_duplicado_planilha",
-                sku: duplicado.sku,
+                sku,
                 empresa: empresa.empresa,
                 nomeEmpresa: empresa.nomeEmpresa,
-                mensagem: `SKU ${duplicado.sku} aparece ${duplicado.linhas.length} vezes na planilha. Execução bloqueada por segurança.`,
-                dados: detalhes,
-            }, { resumoValor: `${empresa.empresa}:${duplicado.sku}` });
+                mensagem: `SKU ${sku} aparece ${ocorrencias.length} vezes na planilha e será ignorado nesta execução.`,
+                dados: {
+                    ocorrencias: ocorrencias.length,
+                    quantidades_estoque: quantidades,
+                    soma_quantidades: quantidades.reduce((total, quantidade) => total + Number(quantidade), 0),
+                },
+            }, { resumoValor: `${empresa.empresa}:${sku}` });
         }
     }
 
-    if (!encontrouDuplicidade) return;
-
-    const msg = "❌ Execução bloqueada: foram encontrados SKUs duplicados nas planilhas. Corrija as duplicidades e execute novamente. Nenhuma movimentação de estoque foi enviada.";
-    console.error(msg);
-    await sendMessageMain(msg);
-    finalizarRelatorioHomologacao("finalizado_com_erros");
-    process.exit(1);
+    return ignorados;
 }
 
 async function main(): Promise<void> {
@@ -244,8 +177,7 @@ async function main(): Promise<void> {
     const planilhasCompletasPorEmpresa = new Map<Empresa, PlanilhaRow[]>();
     const planilhasFiltradasPorEmpresa = new Map<Empresa, PlanilhaRow[]>();
 
-    // Pré-validação completa: não movimenta nenhuma empresa antes de garantir
-    // que todas as planilhas elegíveis não contêm SKU duplicado.
+    // Todas as planilhas precisam estar disponíveis antes de identificar os SKUs a ignorar.
     for (const empresa of empresasDefinidas) {
         if (empresa.isMaster) continue; // Pula a empresa principal
         const e = empresa;
@@ -337,7 +269,12 @@ async function main(): Promise<void> {
         planilhasFiltradasPorEmpresa.set(empresa, a);
     }
 
-    await bloquearTransferenciasPorSkusDuplicados(planilhasCompletasPorEmpresa);
+    const skusIgnorados = registrarSkusDuplicados(planilhasCompletasPorEmpresa);
+    const listaSkusIgnorados = JSON.stringify([...skusIgnorados].sort());
+    console.log(`SKUs Duplicados: ${listaSkusIgnorados}`);
+    if (skusIgnorados.size > 0) {
+        console.log("Os SKUs duplicados serão ignorados nesta execução. Os demais seguem para transferência normalmente.");
+    }
 
     const objEmpresaMaster = empresasDefinidas.find((v) => v.isMaster === true);
     if (!objEmpresaMaster) {
@@ -349,8 +286,8 @@ async function main(): Promise<void> {
         throw new Error("Empresa Master não encontrada em listaEmpresasDefinidas.");
     }
 
-    for (const [empresa, a] of planilhasFiltradasPorEmpresa) {
-        for (const p of a) {
+    for (const [empresa, linhas] of planilhasFiltradasPorEmpresa) {
+        for (const p of filtrarSkusIgnorados(linhas, skusIgnorados)) {
             if (!p.codigo_sku) {
                 registrarProblemaHomologacao({
                     tipo: "sku_vazio_planilha",
@@ -376,17 +313,10 @@ async function main(): Promise<void> {
         }
     }
 
-    await sendMessageMain(`✨ Processo concluído!
-🎉 Todas as operações foram executadas com sucesso.
-📊 Estoques atualizados e sincronizados.
-🔒 Sistema encerrado com segurança.
-Até a próxima execução! 👋`);
-
-    console.log("\n✨ Processo concluído!");
-    console.log("🎉 Todas as operações foram executadas com sucesso.");
-    console.log("📊 Estoques atualizados e sincronizados.");
-    console.log("🔒 Sistema encerrado com segurança.");
-    console.log("Até a próxima execução! 👋\n");
+    const resumoFinal = `SKUs Ignorados: ${listaSkusIgnorados}`;
+    console.log("\n✨ Processamento das transferências concluído.");
+    console.log(resumoFinal);
+    await sendMessageMain(`Processamento das transferências concluído.\n${resumoFinal}`);
     console.log(`🧾 Relatório de homologação salvo em: ${getRelatorioHomologacaoPath()}`);
 
     finalizarRelatorioHomologacao("concluido");
@@ -415,25 +345,11 @@ async function allValidations(): Promise<void> {
 
     console.log("✅ Variáveis de ambiente validadas com sucesso. Iniciando o sistema...");
 
-    // Testa conexão com o banco antes de qualquer coisa
-    const okDb = await conectarAoBanco();
-    if (!okDb) {
-        const msg = "❌ Banco de dados indisponível. Abortando execução por segurança.";
-        console.error(msg);
-        registrarProblemaHomologacao({
-            tipo: "erro_banco",
-            mensagem: msg,
-        });
-        await sendMessageMain(msg);
-        finalizarRelatorioHomologacao("finalizado_com_erros");
-        process.exit(1);
-    }
-
     // Define as empresas dentro da lista global com todas as variáveis do .env padronizadas corretamente
     listaEmpresasDefinidas = (await definirEmpresas()) as Empresa[];
     prepararCategoriasEmpresasHomologacao(listaEmpresasDefinidas);
 
-    // Captura o AccessToken do Tiny de cada uma das empresas com base no Query
+    // Captura o AccessToken do Tiny de cada uma das empresas com base na fonte configurada
     for (const empresa of listaEmpresasDefinidas) {
         await getAccessToken(empresa.empresa);
     }
@@ -531,8 +447,8 @@ async function transfEstoque(
         },
         depositos: {} as Record<string, { empresa: string; valor: string | number; origem: string }>,
         autenticacao: {
-            master: { empresa: objEmpresaMaster.empresa, origem: `${objEmpresaMaster.empresa}_TOKEN_SOURCE`, fonte: objEmpresaMaster.tokenSource ?? "desconhecida" as "db" | "env" | "desconhecida" },
-            filial: { empresa: empresaFilial.empresa, origem: `${empresaFilial.empresa}_TOKEN_SOURCE`, fonte: empresaFilial.tokenSource ?? "desconhecida" as "db" | "env" | "desconhecida" },
+            master: { empresa: objEmpresaMaster.empresa, origem: `${objEmpresaMaster.empresa}_TOKEN_SOURCE`, fonte: objEmpresaMaster.tokenSource ?? "desconhecida" as "db" | "env" | "api" | "desconhecida" },
+            filial: { empresa: empresaFilial.empresa, origem: `${empresaFilial.empresa}_TOKEN_SOURCE`, fonte: empresaFilial.tokenSource ?? "desconhecida" as "db" | "env" | "api" | "desconhecida" },
         },
         movimentacoes: [] as Array<{ etapa: string; empresa: string; tentativa?: number; url: string; body: Record<string, unknown>; resultado: { status?: number | string | null; responseData?: unknown; sucesso?: boolean } }>,
     };
@@ -841,7 +757,7 @@ async function transfEstoque(
                 }
             }
             const diagnostico = construirDiagnosticoTransferencia(rastreioTransferencia);
-            console.error(`❌ Falha de API ao processar o SKU: ${String(p.codigo_sku)}.`);
+            console.error(`❌ Falha de API ao processar o SKU ${String(p.codigo_sku)}: ${error.message ?? "erro sem mensagem"}`);
             console.error("   - Diagnóstico da transferência (dados sanitizados):");
             console.error(JSON.stringify(diagnostico, null, 2));
             registrarProblemaHomologacao({

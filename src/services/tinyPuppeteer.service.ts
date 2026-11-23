@@ -5,10 +5,10 @@ import StealthPlugin from "puppeteer-extra-plugin-stealth";
 import https from "node:https";
 import fs from "node:fs";
 import path from "node:path";
-import type { Browser, BrowserContext } from "puppeteer";
+import puppeteerCore, { type Browser, type BrowserContext } from "puppeteer";
 import { sendMessageMain } from "../main.js";
 import type { Page } from "puppeteer-core"; // pode colocar junto com os imports
-import { baixarPlanilhaComValidacao } from "./spreadsheetDownload.service.js";
+import { baixarPlanilhaComValidacao, PlanilhaDownloadInvalidaError } from "./spreadsheetDownload.service.js";
 
 function isFrameDetachedError(e: unknown): boolean {
     const msg = (e as any)?.message ? String((e as any).message) : String(e);
@@ -175,8 +175,12 @@ async function limparDadosDeAutenticacao(page: Page): Promise<void> {
 
 // Função auxiliar só para caçar o caminho do Chrome
 function resolveChromePath(): string | undefined {
-    if (process.env.PUPPETEER_EXECUTABLE_PATH) {
-        return process.env.PUPPETEER_EXECUTABLE_PATH;
+    const configurado = process.env.PUPPETEER_EXECUTABLE_PATH?.trim();
+    if (configurado) {
+        if (!isExecutable(configurado)) {
+            throw new PlanilhaDownloadInvalidaError("PUPPETEER_EXECUTABLE_PATH aponta para um arquivo inexistente ou sem permissão de execução.");
+        }
+        return configurado;
     }
 
     const candidates = [
@@ -186,7 +190,25 @@ function resolveChromePath(): string | undefined {
         "/snap/bin/chromium",
     ];
 
-    return candidates.find((p) => fs.existsSync(p));
+    const sistema = candidates.find(isExecutable);
+    if (sistema) return sistema;
+
+    try {
+        const gerenciado = puppeteerCore.executablePath();
+        if (isExecutable(gerenciado)) return gerenciado;
+    } catch {
+        // O Puppeteer lança se a versão gerenciada não estiver instalada.
+    }
+    return undefined;
+}
+
+function isExecutable(file: string): boolean {
+    try {
+        fs.accessSync(file, fs.constants.X_OK);
+        return fs.statSync(file).isFile();
+    } catch {
+        return false;
+    }
 }
 
 /**
@@ -220,26 +242,30 @@ async function baixarPlanilhaDepositoUmaTentativa(
         const executablePath = resolveChromePath();
         if (!executablePath) {
             const msg =
-                "Chrome/Chromium não encontrado. Defina PUPPETEER_EXECUTABLE_PATH ou instale o navegador.";
-            await sendMessageMain(msg);
-            throw new Error(msg);
+                "Chrome/Chromium não encontrado. Execute npx puppeteer browsers install chrome ou configure PUPPETEER_EXECUTABLE_PATH.";
+            throw new PlanilhaDownloadInvalidaError(msg);
         }
 
-        browser = (await puppeteer.launch({
-            // em servidor linux sem GUI, tem que ser headless
-            headless: "new",
-            executablePath,
-            args: [
-                "--no-sandbox",
-                "--disable-setuid-sandbox",
-                "--disable-dev-shm-usage",
-                "--disable-gpu",
-                // "--no-zygote",
-                // "--single-process",
-                "--window-size=1366,768",
-            ],
-            defaultViewport: { width: 1366, height: 768 },
-        })) as Browser;
+        try {
+            browser = (await puppeteer.launch({
+                headless: "new",
+                executablePath,
+                args: [
+                    "--no-sandbox",
+                    "--disable-setuid-sandbox",
+                    "--disable-dev-shm-usage",
+                    "--disable-gpu",
+                    "--window-size=1366,768",
+                ],
+                defaultViewport: { width: 1366, height: 768 },
+            })) as Browser;
+        } catch (error: unknown) {
+            const message = error instanceof Error ? error.message : "";
+            const library = message.match(/error while loading shared libraries: (lib[A-Za-z0-9_.+-]+\.so(?:\.[0-9]+)*):/)?.[1];
+            throw new PlanilhaDownloadInvalidaError(library
+                ? `Chrome/Chromium não iniciou: biblioteca do sistema ausente (${library}).`
+                : "O executável do Chrome/Chromium foi encontrado, mas o Puppeteer não conseguiu iniciar o navegador.");
+        }
 
         // Não use o contexto padrão: cada tentativa recebe um storage partition
         // próprio e é descartada antes de processar a próxima empresa.
@@ -382,8 +408,10 @@ async function baixarPlanilhaDepositoUmaTentativa(
                 await sendMessageMain(`🧾 Screenshot salva em: ${screenshotPath}`).catch(() => { });
             }
         }
-        console.error("❌ Erro na execução da automação de download.");
-        await sendMessageMain("❌ Erro na execução da automação de download.");
+        if (!(e instanceof PlanilhaDownloadInvalidaError)) {
+            console.error("❌ Erro na execução da automação de download.");
+            await sendMessageMain("❌ Erro na execução da automação de download.").catch(() => { });
+        }
         throw e;
     } finally {
         if (page) {

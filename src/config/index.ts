@@ -1,6 +1,7 @@
 // ###  ./src/config/index.ts  ###
 // Esse script lê o .env (via process.env) e exporta funções utilitárias de validação/config
 
+import { getTokenManagerConfig, usesTokenDatabase, type TokenSource } from "./tokenSource.config.js";
 import { conectarAoBanco } from "../services/database.service.js";
 import { getEstoqueProdTiny } from "../services/tinyApi.service.js";
 import { listaEmpresasDefinidas, listaTelefones, instanceWhatsApp, sendMessageMain } from "../main.js";
@@ -22,7 +23,7 @@ function registrarErroValidacaoConfig(mensagem: string, dados?: Record<string, u
 
 // ======================= TIPOS (mínimos, práticos) =======================
 
-export type TokenSource = "db" | "env";
+export type { TokenSource } from "./tokenSource.config.js";
 
 export type EmpresaDefinida = {
     empresa: string;
@@ -60,15 +61,9 @@ type EstoqueProdTinyResponse = {
 export async function logEnvVariables(): Promise<boolean> {
     // ---- Verificação Manual ----
     // 1. Verifica se as variáveis essenciais estão definidas
-    const variaveisObrigatorias = [
-        "DB_HOST",
-        "DB_PORT",
-        "DB_USER",
-        "DB_PASSWORD",
-        "DB_DATABASE",
-        "DB_SSL",
-        "ACTIVE_COMPANIES",
-    ] as const;
+    const variaveisObrigatorias = ["ACTIVE_COMPANIES",
+        ...(usesTokenDatabase() ? ["DB_HOST", "DB_PORT", "DB_USER", "DB_PASSWORD", "DB_DATABASE", "DB_SSL"] : []),
+    ];
 
     const variaveisFaltando = variaveisObrigatorias.filter((v) => !process.env[v]);
 
@@ -165,7 +160,7 @@ export async function logEnvVariables(): Promise<boolean> {
     }
 
     // Agora ele verifica as empresas declaradas e verifica se falta alguma informação
-    const empresas = activeCompanies.split(",");
+    const empresas = activeCompanies.split(",").map((empresa) => empresa.trim());
 
     /**
      * Deve haver exatamente 1 master.
@@ -250,8 +245,19 @@ export async function logEnvVariables(): Promise<boolean> {
                 finalizarRelatorioHomologacao("finalizado_com_erros");
                 process.exit(1);
             }
+        } else if (tokenSource === "api") {
+            try {
+                getTokenManagerConfig(empresa);
+            } catch (error) {
+                const msg = (error as Error).message;
+                registrarErroValidacaoConfig(msg, { empresa });
+                console.error(msg);
+                await sendMessageMain(msg);
+                finalizarRelatorioHomologacao("finalizado_com_erros");
+                process.exit(1);
+            }
         } else {
-            const msg = `[❌ DADOS INCOMPLETOS] Por favor, preencha corretamente o campo "tokenSource" com 'env' ou 'db' para a empresa ${nomeEmpresa}/${empresa}.`;
+            const msg = `[❌ DADOS INCOMPLETOS] Por favor, preencha corretamente o campo "tokenSource" com 'env', 'db' ou 'api' para a empresa ${nomeEmpresa}/${empresa}.`;
             console.error(msg);
             registrarErroValidacaoConfig(msg, { empresa, variavel: `${empresa}_TOKEN_SOURCE`, valor: tokenSource });
             await sendMessageMain(msg);
@@ -283,7 +289,7 @@ export async function logEnvVariables(): Promise<boolean> {
     console.log("✅ Todas as variáveis de ambiente obrigatórias estão definidas");
 
     // 3. Testa a conexão com o banco de dados
-    const isConectado = await conectarAoBanco();
+    const isConectado = usesTokenDatabase() ? await conectarAoBanco() : true;
     return Boolean(isConectado);
 }
 
@@ -300,7 +306,7 @@ export async function definirEmpresas(): Promise<EmpresaDefinida[]> {
         process.exit(1);
     }
 
-    const empresas = activeCompanies.split(","); // ["JP", "LT", "JF"]
+    const empresas = activeCompanies.split(",").map((empresa) => empresa.trim()); // ["JP", "LT", "JF"]
     const listaCompleta: EmpresaDefinida[] = [];
 
     for (const empresa of empresas) {
@@ -375,11 +381,18 @@ export async function definirEmpresas(): Promise<EmpresaDefinida[]> {
                 tokenQuery,
                 accessToken: null,
             });
+        } else if (tokenSource === "api") {
+            getTokenManagerConfig(empresa);
+            listaCompleta.push({
+                empresa, nomeEmpresa, userTiny, passTiny, tokenSource, idDeposito,
+                transfPositivo, transfNegativo, isMaster,
+                empresaToken: null, tokenQuery: null, accessToken: null,
+            });
         } else {
             console.error("======######======");
             console.error("ERRO INESPERADO!!!");
             console.error("======######======");
-            const msg = `Por favor, preencha corretamente o campo "tokenSource" com 'env' ou 'db' para a empresa ${nomeEmpresa}/${empresa}.`;
+            const msg = `Por favor, preencha corretamente o campo "tokenSource" com 'env', 'db' ou 'api' para a empresa ${nomeEmpresa}/${empresa}.`;
             console.error(msg);
             registrarErroValidacaoConfig(msg, { empresa, variavel: `${empresa}_TOKEN_SOURCE`, valor: tokenSource });
             await sendMessageMain("🚨 ERRO INESPERADO!!! 🚨");

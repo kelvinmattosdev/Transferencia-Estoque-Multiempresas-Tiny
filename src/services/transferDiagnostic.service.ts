@@ -12,7 +12,7 @@ export type DiagnosticoTransferenciaEntrada = {
         resultado?: { status?: number | string | null; sucesso?: boolean; responseData?: unknown };
     }>;
     depositos: Record<string, { empresa: string; valor: string | number; origem: string }>;
-    autenticacao?: Record<string, { empresa: string; origem: string; fonte: "db" | "env" | "desconhecida" }>;
+    autenticacao?: Record<string, { empresa: string; origem: string; fonte: "db" | "env" | "api" | "desconhecida" }>;
     movimentacoes: Array<{
         etapa: string;
         empresa: string;

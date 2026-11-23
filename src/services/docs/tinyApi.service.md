@@ -21,3 +21,8 @@ As dependências deste módulo incluem `axios` para fazer requisições HTTP à 
 Para depurar este módulo, é fundamental observar os **logs detalhados** gerados no console (`console.log`, `console.warn`, `console.error`), que fornecem informações sobre o progresso das requisições, retentativas e erros. Em caso de **falha na API**, um `TinyApiError` é lançado, contendo detalhes cruciais como status HTTP, URL, método, dados da requisição e resposta da API, o que é essencial para identificar a causa raiz do problema.
 
 Se ocorrerem **erros 401/403 (Autenticação)**, o módulo tentará revalidar o token. Se a revalidação falhar, o problema pode estar na configuração do `tokenQuery` no `.env` ou na conectividade com o banco de dados. Para **erros 429 (Too Many Requests)**, o módulo implementa um mecanismo de espera. Se o erro persistir após todas as retentativas, a API do Tiny pode estar sob alta carga ou o limite de requisições está sendo excedido de forma consistente; neste caso, considere aumentar os tempos de espera ou reduzir a frequência das chamadas. Por fim, **erros de rede** (sem `err.response`) indicam problemas de conectividade, sendo necessário verificar a conexão com a internet e se o endpoint da API do Tiny está acessível.
+
+
+## Atualização de autenticação — 2026-11-18
+
+`buscarNovoTokenDaAPI(querySql)` permanece como wrapper de consulta SQL exclusivamente para a fonte `db`. A seleção `db|env|api` acontece em `tokenProvider.service.ts`. Nas três rotas de revalidação, `revalidarToken` agora recebe `empresaTiny.empresa` para reler a fonte e atualizar o cache da empresa correta antes da próxima tentativa. Consulte `session.service.md` para o contrato vigente.
