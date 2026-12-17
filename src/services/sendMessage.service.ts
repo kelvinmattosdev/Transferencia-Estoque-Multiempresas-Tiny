@@ -1,9 +1,7 @@
 // src/services/sendMessage.service.ts
 
 import axios, { type AxiosInstance, type AxiosResponse } from "axios";
-import { configDotenv } from "dotenv";
-
-configDotenv();
+import { assertProductionAllowed } from "./safety.service.js";
 
 // 👉 Config principal
 const EVO_BASE_URL: string = process.env.EVO_BASE_URL || "";
@@ -166,6 +164,7 @@ export async function sendMessage({
     linkPreview = false,
     idempotencyKey,
 }: SendMessageParams): Promise<SendMessageResult> {
+    assertProductionAllowed();
     const to = sanitizeNumber(number);
 
     const body = {

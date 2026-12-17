@@ -20,7 +20,7 @@ Este script automatiza a sincronização de estoque entre múltiplas empresas no
 
 ## Pré-requisitos
 
--   Node.js (versão 14 ou superior)
+-   Node.js 24 LTS (use `nvm use` com o `.nvmrc` do projeto; versões anteriores a 24 não são suportadas por esta configuração)
 -   NPM (geralmente instalado com o Node.js)
 
 ## Instalação
@@ -215,13 +215,36 @@ export async function sendMessage({
 
 ## Como Executar o Script
 
-Após configurar o arquivo `.env`, você pode iniciar o script com o seguinte comando:
+**Primeiro teste somente downloads. `DEBUG_SKU` não é modo seguro.**
 
 ```bash
-npm start
+nvm use
+npm ci
+npm run build
+npm run typecheck
+npm test
+SOMENTE_DOWNLOAD=true npm start
 ```
 
-O script começará a executar o processo de validação, download de planilhas e transferência de estoque. Acompanhe o console para ver os logs de progresso e eventuais erros.
+No Linux que exige desabilitar o sandbox (como o DESKLINUXJP02 validado nesta manutenção):
+
+```bash
+SOMENTE_DOWNLOAD=true PUPPETEER_NO_SANDBOX=true npm start
+```
+
+O sandbox permanece habilitado por padrão. Não desabilite em outros ambientes sem necessidade. Nunca execute o Chrome como root. O navegador é localizado por `PUPPETEER_EXECUTABLE_PATH` explícito, cache gerenciado correspondente à versão do Puppeteer e, por último, `PATH`. Não é preciso inserir caminhos específicos deste computador no código.
+
+O bootstrap carrega `.env` antes dos módulos e decide o modo antes de importar a automação de produção. Em `SOMENTE_DOWNLOAD=true` são executadas apenas validações de download, login, download, validação de conteúdo e relatório local. Não são necessários tokens API, PostgreSQL ou WhatsApp. Erros individuais são registrados e as demais empresas continuam; falhas não viram sucesso. Não há processamento de produtos, cálculo de transferências, `transfEstoque`, histórico de transferências ou notificações nesse ramo. As planilhas são preservadas por execução; downloads inválidos não substituem arquivos anteriores.
+
+Master sem credenciais web é identificada no relatório como não necessária ao fluxo existente, não como download bem-sucedido. Configure suas credenciais localmente se desejar também validar seu inventário. MFA e CAPTCHA exigem intervenção manual. Por padrão, a automação não substitui sessões ativas. Se os usuários já salvaram o trabalho e você autoriza encerrar os acessos mais antigos das contas processadas, execute `TINY_CONFIRMAR_LIMITE_ACESSOS=true SOMENTE_DOWNLOAD=true npm run dev`. O programa confirma apenas o botão **login** no aviso de limite de acessos simultâneos e aguarda a entrada no ERP. O modo somente download não impede o encerramento de sessões pelo Tiny.
+
+**Modo normal — pode movimentar estoque; executar apenas após homologação e autorização:**
+
+```bash
+SOMENTE_DOWNLOAD=false npm start
+```
+
+Consulte `docs/OPERACAO-SEGURA.md` para instalação, limites, evidências e passagem posterior para produção.
 
 ## Estrutura do Projeto
 
@@ -248,7 +271,7 @@ O script começará a executar o processo de validação, download de planilhas 
 -   **Logs no Console:** O script fornece logs detalhados sobre cada etapa do processo. Verifique o console para identificar onde um problema pode ter ocorrido.
 -   **Validação do `.env`:** Se o script encerrar no início, verifique as mensagens de erro. Elas indicarão exatamente qual variável de ambiente está faltando ou configurada incorretamente.
 -   **Navegador do Puppeteer:** Se faltar Chrome/Chromium, instale a versão usada pelo projeto com `npx puppeteer browsers install chrome`. O script procura o navegador configurado em `PUPPETEER_EXECUTABLE_PATH`, depois a instalação do sistema e o cache do Puppeteer.
--   **Falha no Login (Puppeteer):** Se a automação de login falhar, pode ser que a interface do Tiny ERP tenha sido atualizada. Verifique os seletores de CSS no arquivo `puppeteer-api.js`. Você também pode desativar o modo `headless` no Puppeteer para visualizar a automação em tempo real.
+-   **Acompanhar o login em uma janela:** em uma sessão gráfica, execute `PUPPETEER_HEADLESS=false SOMENTE_DOWNLOAD=true npm run dev`. Para manter a janela nas próximas execuções, defina `PUPPETEER_HEADLESS=false` no `.env`. O padrão sem configuração é `true` (sem janela). Reinicie a execução após alterar o `.env`; isso não muda a sandbox nem o prazo de autenticação.
 -   **Erros da API Tiny:** Erros de API são capturados e detalhados no console, incluindo o status da resposta e a mensagem de erro, o que ajuda a diagnosticar problemas de comunicação com o Tiny ERP.
 
 

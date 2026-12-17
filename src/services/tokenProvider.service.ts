@@ -1,4 +1,5 @@
 import axios, { type AxiosInstance } from "axios";
+import { assertProductionAllowed, parseExecutionMode } from "./safety.service.js";
 import { getTokenManagerConfig, type TokenSource } from "../config/tokenSource.config.js";
 
 export type TokenCompany = {
@@ -71,6 +72,10 @@ async function readManagerToken(company: TokenCompany, deps: Dependencies): Prom
 
 /** Atualiza somente o cache da empresa pedida; falhas invalidam o token antigo. */
 export async function loadCompanyToken(company: TokenCompany, deps: Dependencies, force = false): Promise<string> {
+    assertProductionAllowed();
+    if (parseExecutionMode(deps.env?.SOMENTE_DOWNLOAD) === "download-only") {
+        throw new Error("Consulta de token bloqueada por SOMENTE_DOWNLOAD.");
+    }
     if (!force && company.accessToken) return company.accessToken;
     company.accessToken = null;
     let token: unknown;

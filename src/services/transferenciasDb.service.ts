@@ -1,4 +1,5 @@
 import { executarTransacaoInDb } from "./database.service.js";
+import { assertProductionAllowed } from "./safety.service.js";
 import { buildHistoryDbConfig } from "../config/historyDb.config.js";
 import type pg from "pg";
 import type { Pool } from "pg";
@@ -141,6 +142,7 @@ export async function registrarTransferenciaParNoDb(
     saida: TransferenciaItem,
     entrada: TransferenciaItem
 ): Promise<void> {
+    assertProductionAllowed();
     if (!historyDbConfig.enabled) return;
 
     await executarTransacaoHistorico(async (client) => {

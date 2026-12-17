@@ -1,9 +1,11 @@
 import { filtrarSkusIgnorados, localizarSkusDuplicados } from "./services/duplicateSku.service.js";
 // ### ./src/main.ts ###
 
-// Importa as variáveis do .env
-import dotenv from "dotenv";
-dotenv.config();
+// O bootstrap carrega .env e escolhe o modo antes de importar este grafo.
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { assertProductionAllowed } from "./services/safety.service.js";
 
 // ## index.js ##
 import {
@@ -35,7 +37,6 @@ import { construirDiagnosticoTransferencia } from "./services/transferDiagnostic
 // ## tinyPuppeteer.service.js ##
 import {
     baixarPlanilhaDeposito,
-    limparArquivosPorExtensao,
 } from "./services/tinyPuppeteer.service.js";
 
 // ## sendMessage.service.js ##
@@ -153,12 +154,16 @@ function registrarSkusDuplicados(planilhasPorEmpresa: Map<Empresa, PlanilhaRow[]
 }
 
 async function main(): Promise<void> {
+    assertProductionAllowed();
     iniciarRelatorioHomologacao();
     await allValidations();
 
     // || ================ BAIXA A PLANILHA DE ESTOQUE ================ || \\
-    const extensions = [".csv", ".xls", ".xlsx", ".ods", ".fods", ".tsv"];
-    limparArquivosPorExtensao("./data", extensions);
+    // Preserva downloads anteriores; cada execução possui seu próprio diretório.
+    const runsDir = path.resolve("./data/runs");
+    fs.mkdirSync(runsDir, { recursive: true });
+    const runDir = fs.mkdtempSync(path.join(runsDir, "production-"));
+    fs.chmodSync(runDir, 0o700);
 
     // Cria o objeto com o caminho das planilhas de acordo com a empresa definida no .env
     const objPathPlanilhas: Record<string, string> = {};
@@ -201,7 +206,7 @@ async function main(): Promise<void> {
             e.userTiny,
             e.passTiny,
             idDeposito,
-            `./data/inventario-${e.empresa.toLowerCase()}.xls`,
+            path.join(runDir, `inventario-${e.empresa.toLowerCase()}.xls`),
             e.empresa
         );
 
@@ -216,7 +221,7 @@ async function main(): Promise<void> {
     for (const empresa of empresasDefinidas) {
         if (empresa.isMaster) continue; // Pula a empresa principal
 
-        const caminhoPlanilha = `./data/inventario-${empresa.empresa.toLowerCase()}.xls`;
+        const caminhoPlanilha = objPathPlanilhas[empresa.empresa];
         const linhasCompletas = filtrarPlanilha(caminhoPlanilha, "F", "") as PlanilhaRow[];
         planilhasCompletasPorEmpresa.set(empresa, linhasCompletas);
 
@@ -435,6 +440,7 @@ async function transfEstoque(
     empresaFilial: Empresa,
     objEmpresaMaster: Empresa
 ): Promise<boolean> {
+    assertProductionAllowed();
     const sku = p.codigo_sku;
     const skuTexto = String(sku ?? "");
     const urlBuscaProduto = `https://api.tiny.com.br/public-api/v3/produtos?codigo=${encodeURIComponent(skuTexto)}&situacao=A`;
@@ -827,6 +833,7 @@ export async function sendMessageMain(
     linkPreview: boolean = false,
     idempotencyKey: string = randomUUID()
 ): Promise<boolean> {
+    assertProductionAllowed();
     if (listaTelefones.length === 0) return true;
 
     for (const number of listaTelefones) {
@@ -872,44 +879,53 @@ async function logInfo(msg: string, enviarWhatsApp: boolean = true): Promise<voi
     await sendMessageMain(`ℹ️ ${msg}`);
 }
 
-// Outras lógicas de inicialização podem ser adicionadas aqui
-process.on("uncaughtException", (err: Error) => {
-    iniciarRelatorioHomologacao();
-    registrarProblemaHomologacao({
-        tipo: "erro_inesperado",
-        contexto: "uncaughtException",
-        mensagem: err.message,
-        dados: { stack: err.stack },
+// Importar main (inclusive pelos serviços legados) não executa a aplicação.
+export async function runProduction(): Promise<void> {
+    assertProductionAllowed();
+    process.on("uncaughtException", (err: Error) => {
+        iniciarRelatorioHomologacao();
+        registrarProblemaHomologacao({
+            tipo: "erro_inesperado",
+            contexto: "uncaughtException",
+            mensagem: err.message,
+            dados: { stack: err.stack },
+        });
+        finalizarRelatorioHomologacao("finalizado_com_erros");
+        console.error("❌ Erro fatal não tratado:", err);
+        process.exit(1);
     });
-    finalizarRelatorioHomologacao("finalizado_com_erros");
-    console.error("❌ Erro fatal não tratado:", err);
-    process.exit(1);
-});
 
-process.on("unhandledRejection", (reason: unknown) => {
-    const message = reason instanceof Error ? reason.message : String(reason);
-    iniciarRelatorioHomologacao();
-    registrarProblemaHomologacao({
-        tipo: "erro_inesperado",
-        contexto: "unhandledRejection",
-        mensagem: message,
-        dados: reason instanceof Error ? { stack: reason.stack } : { reason },
+    process.on("unhandledRejection", (reason: unknown) => {
+        const message = reason instanceof Error ? reason.message : String(reason);
+        iniciarRelatorioHomologacao();
+        registrarProblemaHomologacao({
+            tipo: "erro_inesperado",
+            contexto: "unhandledRejection",
+            mensagem: message,
+            dados: reason instanceof Error ? { stack: reason.stack } : { reason },
+        });
+        finalizarRelatorioHomologacao("finalizado_com_erros");
+        console.error("❌ Promise rejeitada sem tratamento:", reason);
+        process.exit(1);
     });
-    finalizarRelatorioHomologacao("finalizado_com_erros");
-    console.error("❌ Promise rejeitada sem tratamento:", reason);
-    process.exit(1);
-});
 
-main().catch((err: unknown) => {
-    const message = err instanceof Error ? err.message : String(err);
-    iniciarRelatorioHomologacao();
-    registrarProblemaHomologacao({
-        tipo: "erro_inesperado",
-        contexto: "main",
-        mensagem: message,
-        dados: err instanceof Error ? { stack: err.stack } : { err },
+    await main().catch((err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err);
+        iniciarRelatorioHomologacao();
+        registrarProblemaHomologacao({
+            tipo: "erro_inesperado",
+            contexto: "main",
+            mensagem: message,
+            dados: err instanceof Error ? { stack: err.stack } : { err },
+        });
+        finalizarRelatorioHomologacao("finalizado_com_erros");
+        console.error("❌ Erro fatal na execução:", err);
+        process.exit(1);
     });
-    finalizarRelatorioHomologacao("finalizado_com_erros");
-    console.error("❌ Erro fatal na execução:", err);
-    process.exit(1);
-});
+}
+
+// Evita que entrypoints antigos executem um modo sem passar pelo bootstrap.
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+    console.error("Use o entrypoint bootstrap: node build/bootstrap.js ou tsx src/bootstrap.ts.");
+    process.exitCode = 1;
+}

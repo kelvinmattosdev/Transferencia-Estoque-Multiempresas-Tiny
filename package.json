@@ -2,13 +2,19 @@
   "name": "transferencia-estoque-multiempresas-tiny",
   "version": "1.0.0",
   "description": "Transfere automaticamente os estoques de múltiplas empresas para o depósito principal, permitindo a entrada de NF-es e o estorno de produtos (devoluções), garantindo consistência e evitando divergências em kits.",
-  "main": "build/main.js",
+  "main": "build/bootstrap.js",
+  "engines": {
+    "node": ">=24 <27"
+  },
   "type": "module",
   "scripts": {
-    "dev": "tsx src/main.ts",
+    "dev": "tsx src/bootstrap.ts",
     "build": "tsc",
-    "start": "node .",
-    "test": "npm run build && node tests/spreadsheetDownload.test.mjs && node tests/debugSku.test.mjs && node tests/transferDiagnostic.test.mjs && node tests/tokenProvider.test.mjs"
+    "typecheck": "tsc --noEmit",
+    "start": "node build/bootstrap.js",
+    "download": "SOMENTE_DOWNLOAD=true node build/bootstrap.js",
+    "smoke:chrome": "node tests/probeChrome.mjs",
+    "test": "npm run build && node --test tests/*.test.mjs"
   },
   "repository": {
     "type": "git",
@@ -27,16 +33,16 @@
     "express": "^5.1.0",
     "luxon": "^3.7.2",
     "pg": "^8.16.3",
-    "puppeteer": "^24.22.3",
-    "puppeteer-core": "^24.22.3",
+    "puppeteer": "24.22.3",
+    "puppeteer-core": "24.22.3",
     "puppeteer-extra": "^3.3.6",
     "puppeteer-extra-plugin-stealth": "^2.11.2",
-    "xlsx": "^0.18.5"
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",
     "@types/luxon": "^3.7.1",
-    "@types/node": "^25.0.3",
+    "@types/node": "^24.19.5",
     "@types/pg": "^8.16.0",
     "tsx": "^4.21.0",
     "typescript": "^5.9.3"

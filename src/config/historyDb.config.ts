@@ -1,6 +1,7 @@
 // ### ./src/config/historyDb.config.ts ###
 
 import pg from "pg";
+import { assertProductionAllowed } from "../services/safety.service.js";
 
 const { Pool } = pg;
 
@@ -57,6 +58,7 @@ function assertPgIdentifier(varName: string, value: string): string {
 }
 
 function getHistoryPool(): pg.Pool {
+    assertProductionAllowed();
     const BUSCAR_ID_DB = envBool("BUSCAR_ID_EMPRESA_DB");
 
     // Regra do seu spec:
@@ -73,10 +75,24 @@ function getHistoryPool(): pg.Pool {
 
     const ssl = (process.env.DB_SSL ?? "false") === "true";
 
-    return new Pool({ host, port, user, password, database, ssl });
+    const pool = new Pool({ host, port, user, password, database, ssl });
+    // Mesmo uma referência capturada antes da trava não pode consultar/conectar.
+    return new Proxy(pool, {
+        get(target, property) {
+            const value = Reflect.get(target, property, target);
+            if (property === "connect" || property === "query") {
+                return (...args: unknown[]) => {
+                    assertProductionAllowed();
+                    return Reflect.apply(value, target, args);
+                };
+            }
+            return typeof value === "function" ? value.bind(target) : value;
+        },
+    });
 }
 
 export function buildHistoryDbConfig(): HistoryDbMode {
+    assertProductionAllowed();
     const REGISTRAR = envBool("REGISTRAR_HISTORICO_DB");
 
     // 1) Histórico totalmente desligado
@@ -90,12 +106,18 @@ export function buildHistoryDbConfig(): HistoryDbMode {
 
     const BUSCAR_ID_DB = envBool("BUSCAR_ID_EMPRESA_DB");
 
-    // 3) Pool SEMPRE existe quando enabled=true (remove o "pool fake/null")
-    const pool = getHistoryPool();
+    // Não constrói pool durante import/configuração. O getter também protege
+    // configurações criadas antes de ativar a trava download-only.
+    let pool: pg.Pool | undefined;
+    const getPool = (): pg.Pool => {
+        assertProductionAllowed();
+        return pool ??= getHistoryPool();
+    };
 
     // 4) Resolve ID da empresa
     const resolveCompanyId = BUSCAR_ID_DB
         ? async (empresa: string) => {
+            assertProductionAllowed();
             const emp = (empresa ?? "").trim();
             if (!emp) throw new Error(`[historyDb.config] Empresa inválida para buscar ID no banco (vazio).`);
 
@@ -106,7 +128,7 @@ export function buildHistoryDbConfig(): HistoryDbMode {
                     LIMIT 1
                 `;
 
-            const { rows } = await pool.query(sql, [emp]);
+            const { rows } = await getPool().query(sql, [emp]);
             if (!rows.length) {
                 throw new Error(`[historyDb.config] Empresa não encontrada no banco: "${emp}" (tabela: ${schema}.empresas)`);
             }
@@ -119,6 +141,7 @@ export function buildHistoryDbConfig(): HistoryDbMode {
             return id;
         }
         : async (empresa: string) => {
+            assertProductionAllowed();
             const emp = (empresa ?? "").trim();
             if (!emp) throw new Error(`[historyDb.config] Empresa inválida para buscar ID no .env (vazio).`);
 
@@ -139,7 +162,7 @@ export function buildHistoryDbConfig(): HistoryDbMode {
 
     return {
         enabled: true,
-        pool,
+        get pool() { return getPool(); },
         schema,
         table,
         resolveCompanyId,

@@ -1,6 +1,7 @@
 // ###   ./src/services/sheet.service.ts   ###
 
 import xlsx from "xlsx";
+import fs from "node:fs";
 import path from "path";
 
 export type FiltrarPlanilhaOptions = {
@@ -24,7 +25,7 @@ export function filtrarPlanilha(
     opts: FiltrarPlanilhaOptions = {}
 ): SheetRowObject[] {
     const abs = path.resolve(filePath);
-    const wb = xlsx.readFile(abs, { cellDates: true });
+    const wb = xlsx.read(fs.readFileSync(abs), { type: 'buffer', cellDates: true });
 
     const sheetName = opts.sheet || wb.SheetNames[0];
     const ws = wb.Sheets[sheetName];
@@ -35,7 +36,7 @@ export function filtrarPlanilha(
 
     // 1. Normaliza os cabeçalhos da primeira linha e remove os que resultarem em vazio
     const headers = (rowsArr[0] ?? []).map((h) => normalizeHeader(h));
-    const rawData = rowsArr.slice(1);
+    const rawData = rowsArr.slice(1).filter(row => row.some(value => String(value ?? '').trim() !== ''));
 
     // 2. Cria o array de objetos com as chaves já normalizadas
     const rowsObj: SheetRowObject[] = rawData.map((row) => {

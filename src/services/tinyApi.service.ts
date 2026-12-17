@@ -2,6 +2,7 @@
 
 // IMPORTS
 import axios, { type AxiosError } from "axios";
+import { assertProductionAllowed } from "./safety.service.js";
 import { DateTime } from "luxon";
 
 import { executarQueryInDb } from "./database.service.js";
@@ -59,6 +60,7 @@ export class TinyApiError extends Error {
 }
 
 export async function buscarNovoTokenDaAPI(querySql: string | null): Promise<Array<Record<string, unknown>>> {
+  assertProductionAllowed();
   const resultado = await executarQueryInDb<Record<string, unknown>>(String(querySql ?? ""), []);
   return resultado;
 }
@@ -76,6 +78,7 @@ export async function getProdTiny(
   empresa: string,
   situacao: string = "A"
 ): Promise<unknown> {
+  assertProductionAllowed();
   const empresaTiny = (listaEmpresasDefinidas as unknown as EmpresaTinyMin[]).find(
     (v) => v.empresa === empresa || v.nomeEmpresa.includes(empresa)
   );
@@ -174,6 +177,7 @@ export async function editEstoqueProdTiny(
   precoUnitario: number | string = 0,
   requestObserver?: TinyPostRequestObserver
 ): Promise<unknown> {
+  assertProductionAllowed();
   const empresaTiny = (listaEmpresasDefinidas as unknown as EmpresaTinyMin[]).find(
     (v) => v.empresa === fromEmpresa || v.nomeEmpresa.includes(fromEmpresa)
   );
@@ -292,6 +296,7 @@ type EstoqueProdResponse = {
 } & Record<string, unknown>;
 
 export async function getEstoqueProdTiny(empresa: string): Promise<EstoqueProdResponse | unknown[]> {
+  assertProductionAllowed();
   const empresaTiny = (listaEmpresasDefinidas as unknown as EmpresaTinyMin[]).find(
     (v) => v.empresa === empresa || v.nomeEmpresa.includes(empresa)
   );
